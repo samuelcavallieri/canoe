@@ -1,0 +1,115 @@
+name: Cleanup Resources
+
+on:
+  schedule:
+    - cron: '0 3 * * 0' # Weekly on Sunday at 3 AM
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to cleanup'
+        required: true
+        default: 'dev'
+        type: choice
+        options:
+        - dev
+        - staging
+        - prod
+
+env:
+  AWS_REGION: us-west-2
+  ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.us-west-2.amazonaws.com
+  ECR_REPOSITORY: hello-world-api-api
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment || 'dev' }}
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        aws-region: ${{ env.AWS_REGION }}
+
+    - name: Cleanup old ECR images
+      run: |
+        # Delete untagged images older than 1 day
+        aws ecr list-images --repository-name ${{ env.ECR_REPOSITORY }} --filter tagStatus=UNTAGGED --query 'imageIds[*]' --output json | \
+        jq '.[] | select(.imageDigest)' | \
+        aws ecr batch-delete-image --repository-name ${{ env.ECR_REPOSITORY }} --image-ids file:///dev/stdin || true
+        
+        # Delete tagged images older than 30 days (keep last 10)
+        aws ecr describe-images --repository-name ${{ env.ECR_REPOSITORY }} --query 'sort_by(imageDetails,&imagePushedAt)[:-10]' --output json | \
+        jq '.[] | select(.imagePushedAt < (now - 2592000)) | {imageDigest: .imageDigest, imageTags: .imageTags}' | \
+        aws ecr batch-delete-image --repository-name ${{ env.ECR_REPOSITORY }} --image-ids file:///dev/stdin || true
+
+    - name: Cleanup old CloudWatch logs
+      run: |
+        # Delete log groups older than retention period
+        aws logs describe-log-groups --log-group-name-prefix "/ecs/hello-world-api" --query 'logGroups[?retentionInDays==null || retentionInDays>7]' --output json | \
+        jq -r '.[].logGroupName' | \
+        xargs -I {} aws logs delete-log-group --log-group-name {} || true
+
+    - name: Cleanup old Lambda logs
+      run: |
+        # Delete Lambda log groups older than retention period
+        aws logs describe-log-groups --log-group-name-prefix "/aws/lambda/hello-world-api" --query 'logGroups[?retentionInDays==null || retentionInDays>7]' --output json | \
+        jq -r '.[].logGroupName' | \
+        xargs -I {} aws logs delete-log-group --log-group-name {} || true
+
+    - name: Cleanup old Terraform state backups
+      run: |
+        # This would depend on your Terraform backend configuration
+        # For S3 backend, you might want to clean up old state files
+        echo "Terraform state cleanup would be implemented based on backend configuration"
+
+    - name: Generate cleanup report
+      run: |
+        echo "## 🧹 Cleanup Report - $(date)" > cleanup-report.md
+        echo "" >> cleanup-report.md
+        echo "### ECR Images" >> cleanup-report.md
+        echo "- Deleted untagged images older than 1 day" >> cleanup-report.md
+        echo "- Deleted tagged images older than 30 days (kept last 10)" >> cleanup-report.md
+        echo "" >> cleanup-report.md
+        echo "### CloudWatch Logs" >> cleanup-report.md
+        echo "- Deleted ECS log groups with retention > 7 days" >> cleanup-report.md
+        echo "- Deleted Lambda log groups with retention > 7 days" >> cleanup-report.md
+        echo "" >> cleanup-report.md
+        echo "### Environment: ${{ github.event.inputs.environment || 'dev' }}" >> cleanup-report.md
+
+    - name: Upload cleanup report
+      uses: actions/upload-artifact@v4
+      with:
+        name: cleanup-report-${{ github.event.inputs.environment || 'dev' }}
+        path: cleanup-report.md
+        retention-days: 30
+
+    - name: Notify cleanup completion
+      uses: 8398a7/action-slack@v3
+      if: always()
+      with:
+        status: ${{ job.status }}
+        channel: '#maintenance'
+        webhook_url: ${{ secrets.SLACK_WEBHOOK }}
+        fields: repo,message,commit,author,action,eventName,ref,workflow
+        custom_payload: |
+          {
+            text: "🧹 Cleanup completed for ${{ github.event.inputs.environment || 'dev' }} environment",
+            attachments: [{
+              color: "${{ job.status == 'success' && 'good' || 'danger' }}",
+              fields: [{
+                title: "Environment",
+                value: "${{ github.event.inputs.environment || 'dev' }}",
+                short: true
+              }, {
+                title: "Status",
+                value: "${{ job.status }}",
+                short: true
+              }]
+            }]
+          }

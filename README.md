@@ -133,26 +133,53 @@ docker push <ECR_REPOSITORY_URL>:v1.0.0
 
 ## Deploying Infrastructure with Terraform
 
-### 1. Initialize Terraform
+### Option 1: GitHub Actions (Recommended)
+
+The project includes comprehensive GitHub Actions workflows for CI/CD:
+
+- **Automatic deployments** on push to `develop` (dev) and `main` (staging → prod)
+- **Security scanning** with Trivy, CodeQL, Checkov, and TFSec
+- **Manual workflows** for rollback, terraform plan, and cleanup
+- **Environment protection** with approval gates for production
+
+See [GitHub Actions Setup Guide](docs/github-actions-setup.md) for detailed configuration.
+
+### Option 2: Manual Deployment
+
+#### 1. Initialize Terraform
 
 ```bash
 cd terraform
 terraform init
 ```
 
-### 2. Plan the deployment
+#### 2. Plan the deployment
 
 ```bash
-terraform plan
+# For development
+terraform plan -var-file="environments/dev/terraform.tfvars"
+
+# For staging
+terraform plan -var-file="environments/staging/terraform.tfvars"
+
+# For production
+terraform plan -var-file="environments/prod/terraform.tfvars"
 ```
 
-### 3. Deploy the infrastructure
+#### 3. Deploy the infrastructure
 
 ```bash
-terraform apply
+# For development
+terraform apply -var-file="environments/dev/terraform.tfvars"
+
+# For staging
+terraform apply -var-file="environments/staging/terraform.tfvars"
+
+# For production
+terraform apply -var-file="environments/prod/terraform.tfvars"
 ```
 
-### 4. Get outputs
+#### 4. Get outputs
 
 ```bash
 # Get the ALB DNS name

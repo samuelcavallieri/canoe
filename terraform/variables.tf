@@ -51,3 +51,39 @@ variable "msk_storage_size" {
   type        = number
   default     = 100
 }
+
+variable "ecs_desired_count" {
+  description = "Desired number of ECS tasks"
+  type        = number
+  default     = 2
+}
+
+variable "ecs_task_cpu" {
+  description = "CPU units for ECS tasks"
+  type        = number
+  default     = 256
+}
+
+variable "ecs_task_memory" {
+  description = "Memory for ECS tasks"
+  type        = number
+  default     = 512
+}
+
+variable "lambda_memory_size" {
+  description = "Memory size for Lambda function"
+  type        = number
+  default     = 256
+}
+
+variable "lambda_timeout" {
+  description = "Timeout for Lambda function"
+  type        = number
+  default     = 60
+}
+
+variable "log_retention_days" {
+  description = "CloudWatch log retention in days"
+  type        = number
+  default     = 7
+}

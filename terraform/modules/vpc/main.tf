@@ -4,8 +4,8 @@ resource "aws_vpc" "main" {
   enable_dns_hostnames = true
   enable_dns_support   = true
 
-  tags = merge(local.common_tags, {
-    Name = "${local.name}-vpc"
+  tags = merge(var.tags, {
+    Name = "${var.name}-vpc"
   })
 }
 
@@ -13,8 +13,8 @@ resource "aws_vpc" "main" {
 resource "aws_internet_gateway" "main" {
   vpc_id = aws_vpc.main.id
 
-  tags = merge(local.common_tags, {
-    Name = "${local.name}-igw"
+  tags = merge(var.tags, {
+    Name = "${var.name}-igw"
   })
 }
 
@@ -24,11 +24,11 @@ resource "aws_subnet" "public" {
 
   vpc_id                  = aws_vpc.main.id
   cidr_block              = var.public_subnet_cidrs[count.index]
-  availability_zone       = data.aws_availability_zones.available.names[count.index]
+  availability_zone       = var.availability_zones[count.index]
   map_public_ip_on_launch = true
 
-  tags = merge(local.common_tags, {
-    Name = "${local.name}-public-subnet-${count.index + 1}"
+  tags = merge(var.tags, {
+    Name = "${var.name}-public-subnet-${count.index + 1}"
     Type = "public"
   })
 }
@@ -39,10 +39,10 @@ resource "aws_subnet" "private" {
 
   vpc_id            = aws_vpc.main.id
   cidr_block        = var.private_subnet_cidrs[count.index]
-  availability_zone = data.aws_availability_zones.available.names[count.index]
+  availability_zone = var.availability_zones[count.index]
 
-  tags = merge(local.common_tags, {
-    Name = "${local.name}-private-subnet-${count.index + 1}"
+  tags = merge(var.tags, {
+    Name = "${var.name}-private-subnet-${count.index + 1}"
     Type = "private"
   })
 }
@@ -54,8 +54,8 @@ resource "aws_eip" "nat" {
   domain = "vpc"
   depends_on = [aws_internet_gateway.main]
 
-  tags = merge(local.common_tags, {
-    Name = "${local.name}-nat-eip-${count.index + 1}"
+  tags = merge(var.tags, {
+    Name = "${var.name}-nat-eip-${count.index + 1}"
   })
 }
 
@@ -66,8 +66,8 @@ resource "aws_nat_gateway" "main" {
   allocation_id = aws_eip.nat[count.index].id
   subnet_id     = aws_subnet.public[count.index].id
 
-  tags = merge(local.common_tags, {
-    Name = "${local.name}-nat-gateway-${count.index + 1}"
+  tags = merge(var.tags, {
+    Name = "${var.name}-nat-gateway-${count.index + 1}"
   })
 
   depends_on = [aws_internet_gateway.main]
@@ -82,8 +82,8 @@ resource "aws_route_table" "public" {
     gateway_id = aws_internet_gateway.main.id
   }
 
-  tags = merge(local.common_tags, {
-    Name = "${local.name}-public-rt"
+  tags = merge(var.tags, {
+    Name = "${var.name}-public-rt"
   })
 }
 
@@ -98,8 +98,8 @@ resource "aws_route_table" "private" {
     nat_gateway_id = aws_nat_gateway.main[count.index].id
   }
 
-  tags = merge(local.common_tags, {
-    Name = "${local.name}-private-rt-${count.index + 1}"
+  tags = merge(var.tags, {
+    Name = "${var.name}-private-rt-${count.index + 1}"
   })
 }
 

@@ -1,13 +1,13 @@
 # ECS Cluster
 resource "aws_ecs_cluster" "main" {
-  name = "${local.name}-cluster"
+  name = "${var.name}-cluster"
 
   setting {
     name  = "containerInsights"
     value = "enabled"
   }
 
-  tags = local.common_tags
+  tags = var.tags
 }
 
 # ECS Cluster Capacity Providers
@@ -24,95 +24,88 @@ resource "aws_ecs_cluster_capacity_providers" "main" {
 }
 
 # CloudWatch Log Group
-resource "aws_cloudwatch_log_group" "hello_world_api" {
-  name              = "/ecs/${local.name}-api"
-  retention_in_days = 7
+resource "aws_cloudwatch_log_group" "app" {
+  name              = "/ecs/${var.name}-${var.service_name}"
+  retention_in_days = var.log_retention_days
 
-  tags = local.common_tags
+  tags = var.tags
 }
 
 # ECS Task Definition
-resource "aws_ecs_task_definition" "hello_world_api" {
-  family                   = "${local.name}-api"
+resource "aws_ecs_task_definition" "app" {
+  family                   = "${var.name}-${var.service_name}"
   network_mode             = "awsvpc"
   requires_compatibilities = ["FARGATE"]
-  cpu                      = 256
-  memory                   = 512
+  cpu                      = var.task_cpu
+  memory                   = var.task_memory
   execution_role_arn       = aws_iam_role.ecs_task_execution_role.arn
   task_role_arn            = aws_iam_role.ecs_task_role.arn
 
   container_definitions = jsonencode([
     {
-      name  = "${local.name}-api"
-      image = "${aws_ecr_repository.hello_world_api.repository_url}:latest"
+      name  = "${var.name}-${var.service_name}"
+      image = var.container_image
       
       portMappings = [
         {
-          containerPort = 3000
+          containerPort = var.container_port
           protocol      = "tcp"
         }
       ]
 
-      environment = [
-        {
-          name  = "PORT"
-          value = "3000"
-        },
-        {
-          name  = "KAFKA_BROKER"
-          value = join(",", aws_msk_cluster.main.bootstrap_brokers)
-        }
-      ]
+      environment = var.container_environment
 
       logConfiguration = {
         logDriver = "awslogs"
         options = {
-          "awslogs-group"         = aws_cloudwatch_log_group.hello_world_api.name
+          "awslogs-group"         = aws_cloudwatch_log_group.app.name
           "awslogs-region"        = var.aws_region
           "awslogs-stream-prefix" = "ecs"
         }
       }
 
-      healthCheck = {
+      healthCheck = var.health_check_enabled ? {
         command = [
           "CMD-SHELL",
-          "curl -f http://localhost:3000/healthcheck || exit 1"
+          "curl -f http://localhost:${var.container_port}${var.health_check_path} || exit 1"
         ]
         interval    = 30
         timeout     = 5
         retries     = 3
         startPeriod = 60
-      }
+      } : null
     }
   ])
 
-  tags = local.common_tags
+  tags = var.tags
 }
 
 # ECS Service
-resource "aws_ecs_service" "hello_world_api" {
-  name            = "${local.name}-api-service"
+resource "aws_ecs_service" "app" {
+  name            = "${var.name}-${var.service_name}-service"
   cluster         = aws_ecs_cluster.main.id
-  task_definition = aws_ecs_task_definition.hello_world_api.arn
-  desired_count   = 2
+  task_definition = aws_ecs_task_definition.app.arn
+  desired_count   = var.desired_count
   launch_type     = "FARGATE"
 
   network_configuration {
-    subnets          = aws_subnet.private[*].id
+    subnets          = var.private_subnet_ids
     security_groups  = [aws_security_group.ecs_service.id]
     assign_public_ip = false
   }
 
-  load_balancer {
-    target_group_arn = aws_lb_target_group.hello_world_api.arn
-    container_name   = "${local.name}-api"
-    container_port   = 3000
+  dynamic "load_balancer" {
+    for_each = var.target_group_arn != null ? [1] : []
+    content {
+      target_group_arn = var.target_group_arn
+      container_name   = "${var.name}-${var.service_name}"
+      container_port   = var.container_port
+    }
   }
 
   depends_on = [
-    aws_lb_listener.hello_world_api,
     aws_iam_role_policy_attachment.ecs_task_execution_role
   ]
 
-  tags = local.common_tags
+  tags = var.tags
 }

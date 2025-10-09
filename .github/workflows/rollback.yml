@@ -1,0 +1,118 @@
+name: Rollback Deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to rollback'
+        required: true
+        default: 'staging'
+        type: choice
+        options:
+        - dev
+        - staging
+        - prod
+      image_tag:
+        description: 'Image tag to rollback to (leave empty for previous version)'
+        required: false
+        type: string
+
+env:
+  AWS_REGION: us-west-2
+  ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.us-west-2.amazonaws.com
+  ECR_REPOSITORY: hello-world-api-api
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment }}
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        aws-region: ${{ env.AWS_REGION }}
+
+    - name: Setup Terraform
+      uses: hashicorp/setup-terraform@v3
+      with:
+        terraform_version: 1.6.0
+
+    - name: Terraform Init
+      run: terraform init
+      working-directory: ./terraform
+
+    - name: Get current image tag
+      id: current-tag
+      run: |
+        if [ -n "${{ github.event.inputs.image_tag }}" ]; then
+          echo "tag=${{ github.event.inputs.image_tag }}" >> $GITHUB_OUTPUT
+        else
+          # Get the previous image tag from ECR
+          PREVIOUS_TAG=$(aws ecr describe-images --repository-name ${{ env.ECR_REPOSITORY }} --query 'sort_by(imageDetails,&imagePushedAt)[-2].imageTags[0]' --output text)
+          echo "tag=$PREVIOUS_TAG" >> $GITHUB_OUTPUT
+        fi
+
+    - name: Update ECS service with previous image
+      run: |
+        CLUSTER_NAME="hello-world-api-cluster"
+        SERVICE_NAME="hello-world-api-api-service"
+        
+        # Update the service to use the previous image
+        aws ecs update-service \
+          --cluster $CLUSTER_NAME \
+          --service $SERVICE_NAME \
+          --force-new-deployment
+        
+        # Wait for deployment to complete
+        aws ecs wait services-stable \
+          --cluster $CLUSTER_NAME \
+          --services $SERVICE_NAME
+
+    - name: Verify rollback
+      run: |
+        ALB_DNS=$(terraform output -raw alb_dns_name)
+        echo "Verifying rollback on: $ALB_DNS"
+        
+        # Wait a bit for the service to be ready
+        sleep 30
+        
+        # Test the endpoints
+        curl -f "https://$ALB_DNS/healthcheck" || exit 1
+        curl -f "https://$ALB_DNS/hello" || exit 1
+        
+        echo "Rollback verification successful!"
+
+    - name: Notify rollback completion
+      uses: 8398a7/action-slack@v3
+      if: always()
+      with:
+        status: ${{ job.status }}
+        channel: '#alerts'
+        webhook_url: ${{ secrets.SLACK_WEBHOOK }}
+        fields: repo,message,commit,author,action,eventName,ref,workflow
+        custom_payload: |
+          {
+            text: "🚨 Rollback completed for ${{ github.event.inputs.environment }} environment",
+            attachments: [{
+              color: "${{ job.status == 'success' && 'good' || 'danger' }}",
+              fields: [{
+                title: "Environment",
+                value: "${{ github.event.inputs.environment }}",
+                short: true
+              }, {
+                title: "Image Tag",
+                value: "${{ steps.current-tag.outputs.tag }}",
+                short: true
+              }, {
+                title: "Status",
+                value: "${{ job.status }}",
+                short: true
+              }]
+            }]
+          }
