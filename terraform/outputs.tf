@@ -67,3 +67,13 @@ output "acm_certificate_arn" {
   description = "ARN of the ACM certificate"
   value       = aws_acm_certificate.main.arn
 }
+
+output "codedeploy_app_name" {
+  description = "Name of the CodeDeploy application"
+  value       = var.codedeploy_enabled ? module.codedeploy[0].codedeploy_app_name : null
+}
+
+output "codedeploy_deployment_group_name" {
+  description = "Name of the CodeDeploy deployment group"
+  value       = var.codedeploy_enabled ? module.codedeploy[0].deployment_group_name : null
+}

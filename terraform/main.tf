@@ -147,7 +147,21 @@ module "ecs" {
   task_cpu         = var.ecs_task_cpu
   task_memory      = var.ecs_task_memory
   log_retention_days = var.log_retention_days
+  codedeploy_enabled = var.codedeploy_enabled
   tags             = local.common_tags
+}
+
+# CodeDeploy Module (only if enabled)
+module "codedeploy" {
+  count = var.codedeploy_enabled ? 1 : 0
+  source = "./modules/codedeploy"
+
+  name                = local.name
+  service_name       = "api"
+  ecs_cluster_name   = module.ecs.ecs_cluster_id
+  ecs_service_name   = module.ecs.ecs_service_name
+  target_group_name  = split("/", module.alb.target_group_arn)[1] # Extract name from ARN
+  tags              = local.common_tags
 }
 
 # Lambda Module

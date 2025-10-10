@@ -97,6 +97,12 @@ variable "msk_cluster_arn" {
   default     = null
 }
 
+variable "codedeploy_enabled" {
+  description = "Enable CodeDeploy for Blue/Green deployments"
+  type        = bool
+  default     = false
+}
+
 variable "tags" {
   description = "Tags to apply to resources"
   type        = map(string)

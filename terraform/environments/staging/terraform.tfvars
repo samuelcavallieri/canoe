@@ -23,3 +23,6 @@ lambda_timeout = 120
 
 # Logging
 log_retention_days = 14
+
+# CodeDeploy
+codedeploy_enabled = true

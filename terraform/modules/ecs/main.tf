@@ -103,6 +103,21 @@ resource "aws_ecs_service" "app" {
     }
   }
 
+  # CodeDeploy configuration
+  dynamic "deployment_configuration" {
+    for_each = var.codedeploy_enabled ? [] : [1]
+    content {
+      maximum_percent         = 200
+      minimum_healthy_percent = 100
+    }
+  }
+
+  # Disable ECS managed deployment when using CodeDeploy
+  deployment_configuration {
+    maximum_percent         = var.codedeploy_enabled ? 200 : 200
+    minimum_healthy_percent = var.codedeploy_enabled ? 0 : 100
+  }
+
   depends_on = [
     aws_iam_role_policy_attachment.ecs_task_execution_role
   ]

@@ -1,0 +1,189 @@
+name: CodeDeploy Blue/Green Deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to deploy to'
+        required: true
+        default: 'dev'
+        type: choice
+        options:
+        - dev
+        - staging
+        - prod
+      image_tag:
+        description: 'Docker image tag to deploy (leave empty for latest)'
+        required: false
+        type: string
+
+env:
+  AWS_REGION: us-west-2
+  ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.us-west-2.amazonaws.com
+  ECR_REPOSITORY: hello-world-api-api
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment }}
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        aws-region: ${{ env.AWS_REGION }}
+
+    - name: Set up Terraform
+      uses: hashicorp/setup-terraform@v3
+      with:
+        terraform_version: 1.6.0
+
+    - name: Terraform Init
+      run: terraform init
+      working-directory: ./terraform
+
+    - name: Check if CodeDeploy is enabled
+      id: check-codedeploy
+      run: |
+        if terraform output -raw codedeploy_app_name 2>/dev/null; then
+          echo "enabled=true" >> $GITHUB_OUTPUT
+          echo "app_name=$(terraform output -raw codedeploy_app_name)" >> $GITHUB_OUTPUT
+          echo "deployment_group=$(terraform output -raw codedeploy_deployment_group_name)" >> $GITHUB_OUTPUT
+        else
+          echo "enabled=false" >> $GITHUB_OUTPUT
+        fi
+      working-directory: ./terraform
+
+    - name: Build and push new Docker image
+      if: steps.check-codedeploy.outputs.enabled == 'true'
+      run: |
+        # Set up Docker Buildx
+        docker buildx create --use
+        
+        # Log in to ECR
+        aws ecr get-login-password --region ${{ env.AWS_REGION }} | docker login --username AWS --password-stdin ${{ env.ECR_REGISTRY }}
+        
+        # Determine image tag
+        if [ -n "${{ github.event.inputs.image_tag }}" ]; then
+          IMAGE_TAG="${{ github.event.inputs.image_tag }}"
+        else
+          IMAGE_TAG="latest"
+        fi
+        
+        # Build and push image
+        docker buildx build --platform linux/amd64 --push -t ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:$IMAGE_TAG .
+        
+        echo "IMAGE_TAG=$IMAGE_TAG" >> $GITHUB_ENV
+
+    - name: Update ECS Task Definition
+      if: steps.check-codedeploy.outputs.enabled == 'true'
+      run: |
+        # Get current task definition
+        TASK_DEF_ARN=$(aws ecs describe-task-definition --task-definition hello-world-api-api --query 'taskDefinition.taskDefinitionArn' --output text)
+        
+        # Create new task definition with updated image
+        aws ecs describe-task-definition --task-definition hello-world-api-api --query 'taskDefinition' > task-definition.json
+        
+        # Update the image URI in the task definition
+        jq --arg IMAGE_URI "${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ env.IMAGE_TAG }}" \
+           '.containerDefinitions[0].image = $IMAGE_URI | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .placementConstraints, .compatibilities, .registeredAt, .registeredBy)' \
+           task-definition.json > new-task-definition.json
+        
+        # Register new task definition
+        NEW_TASK_DEF_ARN=$(aws ecs register-task-definition --cli-input-json file://new-task-definition.json --query 'taskDefinition.taskDefinitionArn' --output text)
+        
+        echo "NEW_TASK_DEF_ARN=$NEW_TASK_DEF_ARN" >> $GITHUB_ENV
+        echo "New task definition registered: $NEW_TASK_DEF_ARN"
+
+    - name: Create CodeDeploy Deployment
+      if: steps.check-codedeploy.outputs.enabled == 'true'
+      run: |
+        # Create deployment using the new task definition
+        DEPLOYMENT_ID=$(aws deploy create-deployment \
+          --application-name ${{ steps.check-codedeploy.outputs.app_name }} \
+          --deployment-group-name ${{ steps.check-codedeploy.outputs.deployment_group }} \
+          --revision '{
+            "revisionType": "AppSpecContent",
+            "appSpecContent": {
+              "content": "version: 0.0\nResources:\n  - TargetService:\n      Type: AWS::ECS::Service\n      Properties:\n        TaskDefinition: \"'${{ env.NEW_TASK_DEF_ARN }}'\",\n        LoadBalancerInfo:\n          ContainerName: \"hello-world-api-api\",\n          ContainerPort: 3000"
+            }
+          }' \
+          --query 'deploymentId' --output text)
+        
+        echo "Deployment created: $DEPLOYMENT_ID"
+        echo "DEPLOYMENT_ID=$DEPLOYMENT_ID" >> $GITHUB_ENV
+
+    - name: Monitor Deployment
+      if: steps.check-codedeploy.outputs.enabled == 'true'
+      run: |
+        echo "Monitoring deployment: ${{ env.DEPLOYMENT_ID }}"
+        
+        # Wait for deployment to complete (with timeout)
+        timeout 1800 aws deploy wait deployment-successful --deployment-id ${{ env.DEPLOYMENT_ID }} || {
+          echo "Deployment failed or timed out"
+          
+          # Get deployment status
+          aws deploy get-deployment --deployment-id ${{ env.DEPLOYMENT_ID }} --query 'deploymentInfo.status' --output text
+          
+          # Get deployment events
+          aws deploy list-deployment-instances --deployment-id ${{ env.DEPLOYMENT_ID }} --query 'instancesList' --output table
+          
+          exit 1
+        }
+        
+        echo "Deployment completed successfully!"
+
+    - name: Verify Deployment
+      if: steps.check-codedeploy.outputs.enabled == 'true'
+      run: |
+        # Get ALB DNS name
+        ALB_DNS=$(terraform output -raw alb_dns_name)
+        echo "Verifying deployment on: $ALB_DNS"
+        
+        # Wait a bit for the service to be ready
+        sleep 30
+        
+        # Test the endpoints
+        curl -f "https://$ALB_DNS/healthcheck" || exit 1
+        curl -f "https://$ALB_DNS/hello" || exit 1
+        curl -f "https://$ALB_DNS/current_time?name=CodeDeployTest" || exit 1
+        
+        echo "Deployment verification successful!"
+
+    - name: Notify deployment completion
+      uses: 8398a7/action-slack@v3
+      if: always()
+      with:
+        status: ${{ job.status }}
+        channel: '#deployments'
+        webhook_url: ${{ secrets.SLACK_WEBHOOK }}
+        fields: repo,message,commit,author,action,eventName,ref,workflow
+        custom_payload: |
+          {
+            text: "🚀 CodeDeploy Blue/Green deployment completed for ${{ github.event.inputs.environment }} environment",
+            attachments: [{
+              color: "${{ job.status == 'success' && 'good' || 'danger' }}",
+              fields: [{
+                title: "Environment",
+                value: "${{ github.event.inputs.environment }}",
+                short: true
+              }, {
+                title: "Image Tag",
+                value: "${{ env.IMAGE_TAG }}",
+                short: true
+              }, {
+                title: "Deployment ID",
+                value: "${{ env.DEPLOYMENT_ID }}",
+                short: true
+              }, {
+                title: "Status",
+                value: "${{ job.status }}",
+                short: true
+              }]
+            }]
+          }
