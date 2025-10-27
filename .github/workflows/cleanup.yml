@@ -83,7 +83,7 @@ jobs:
         echo "### Environment: ${{ github.event.inputs.environment || 'dev' }}" >> cleanup-report.md
 
     - name: Upload cleanup report
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v5
       with:
         name: cleanup-report-${{ github.event.inputs.environment || 'dev' }}
         path: cleanup-report.md
